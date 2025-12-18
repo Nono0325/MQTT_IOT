@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IoT 智慧工藝監控面板</title>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+
+<body class="bg-gray-100 min-h-screen p-8">
+  <div class="max-w-4xl mx-auto">
+    <header class="mb-8 text-center">
+      <h1 class="text-3xl font-bold text-gray-800">期末專題：物聯網監控中心</h1>
+      <p class="text-gray-600">即時讀取 MQTT 數據並展示</p>
+    </header>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div class="bg-white p-6 rounded-xl shadow-md border-t-4 border-blue-500">
+        <h2 class="text-xl font-semibold mb-4 text-gray-700">連線狀態</h2>
+        <div id="status" class="text-lg font-medium text-orange-500">正在嘗試連線...</div>
+        <div class="mt-2 text-sm text-gray-500">
+          Broker: <span id="brokerInfo">--</span>
+        </div>
+      </div>
+
+      <div class="bg-white p-6 rounded-xl shadow-md border-t-4 border-green-500">
+        <h2 class="text-xl font-semibold mb-4 text-gray-700">感測器數值</h2>
+        <div class="text-4xl font-bold text-gray-900 text-center" id="payload">--</div>
+        <p class="text-sm text-gray-500 mt-2">
+          Topic: <span id="topicName">loading...</span>
+        </p>
+      </div>
+    </div>
+
+    <div class="mt-8 bg-white p-6 rounded-xl shadow-md">
+      <div class="flex items-center justify-between gap-4">
+        <h2 class="text-xl font-semibold mb-4 text-gray-700">歷史訊息紀錄</h2>
+        <button id="clearBtn"
+          class="mb-4 px-3 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm font-medium">
+          清除
+        </button>
+      </div>
+
+      <div id="messages" class="h-48 overflow-y-auto font-mono text-sm bg-gray-50 p-4 border rounded">
+        等待接收數據...
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================
+    // 設定區
+    // =========================
+    const MQTT_CONFIG = {
+      host: "mqttgo.io",
+      port: 8084,       // WSS WebSocket port
+      path: "/mqtt",    // WebSocket path
+      topic: "iot/final_project/sensor_data",
+      clientId: "web_client_" + Math.random().toString(16).slice(2, 10),
+      useSSL: true,     // https頁面建議 true
+    };
+
+    // =========================
+    // UI
+    // =========================
+    const $status = document.getElementById("status");
+    const $payload = document.getElementById("payload");
+    const $topicName = document.getElementById("topicName");
+    const $messages = document.getElementById("messages");
+    const $brokerInfo = document.getElementById("brokerInfo");
+    const $clearBtn = document.getElementById("clearBtn");
+
+    $brokerInfo.innerText = `${MQTT_CONFIG.useSSL ? "wss" : "ws"}://${MQTT_CONFIG.host}:${MQTT_CONFIG.port}${MQTT_CONFIG.path}`;
+    $topicName.innerText = MQTT_CONFIG.topic;
+
+    function setStatus(text, colorClass) {
+      $status.innerText = text;
+      $status.className = `text-lg font-medium ${colorClass}`;
+    }
+
+    function logMessage(line) {
+      if ($messages.innerText.trim() === "等待接收數據...") $messages.innerText = "";
+      const p = document.createElement("p");
+      p.innerText = line;
+      $messages.prepend(p);
+    }
+
+    $clearBtn.addEventListener("click", () => {
+      $messages.innerText = "等待接收數據...";
+    });
+
+    // =========================
+    // MQTT
+    // =========================
+    let client = null;
+    let reconnectTimer = null;
+    let reconnectDelayMs = 2000;      // 起始 2 秒
+    const reconnectMaxMs = 30000;     // 最多 30 秒
+
+    function buildClient() {
+      client = new Paho.MQTT.Client(
+        MQTT_CONFIG.host,
+        Number(MQTT_CONFIG.port),
+        MQTT_CONFIG.path,
+        MQTT_CONFIG.clientId
+      );
+
+      client.onConnectionLost = onConnectionLost;
+      client.onMessageArrived = onMessageArrived;
+    }
+
+    function connectMQTT() {
+      if (!client) buildClient();
+
+      setStatus("正在嘗試連線...", "text-orange-500");
+
+      client.connect({
+        useSSL: MQTT_CONFIG.useSSL,
+        timeout: 10,
+        cleanSession: true,
+        keepAliveInterval: 30,
+        onSuccess: onConnect,
+        onFailure: (err) => {
+          const msg = err?.errorMessage || JSON.stringify(err);
+          setStatus("❌ 連線失敗: " + msg, "text-red-500");
+          console.error("MQTT connect failure:", err);
+          logMessage(`[${new Date().toLocaleTimeString()}] CONNECT FAIL: ${msg}`);
+          scheduleReconnect();
+        },
+      });
+    }
+
+    function onConnect() {
+      setStatus("✅ 已連線至 Broker", "text-green-500");
+      logMessage(`[${new Date().toLocaleTimeString()}] CONNECTED as ${MQTT_CONFIG.clientId}`);
+
+      // 重置重連退避
+      reconnectDelayMs = 2000;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+
+      client.subscribe(MQTT_CONFIG.topic);
+      logMessage(`[${new Date().toLocaleTimeString()}] SUBSCRIBE: ${MQTT_CONFIG.topic}`);
+    }
+
+    function onConnectionLost(responseObject) {
+      if (responseObject.errorCode !== 0) {
+        setStatus("❌ 連線中斷: " + responseObject.errorMessage, "text-red-500");
+        console.error("Connection lost:", responseObject);
+        logMessage(`[${new Date().toLocaleTimeString()}] LOST: ${responseObject.errorMessage}`);
+      } else {
+        setStatus("⚠️ 連線中斷", "text-orange-500");
+        logMessage(`[${new Date().toLocaleTimeString()}] LOST`);
+      }
+
+      scheduleReconnect();
+    }
+
+    function scheduleReconnect() {
+      if (reconnectTimer) return; // 已排程就不重複排
+
+      const wait = reconnectDelayMs;
+      setStatus(`⚠️ ${Math.ceil(wait / 1000)} 秒後嘗試重連...`, "text-orange-500");
+      logMessage(`[${new Date().toLocaleTimeString()}] RECONNECT in ${Math.ceil(wait/1000)}s`);
+
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+
+        // 每次重連前重建 client（避免卡死狀態）
+        try { client && client.disconnect(); } catch (e) {}
+        buildClient();
+        connectMQTT();
+
+        // 指數退避
+        reconnectDelayMs = Math.min(reconnectDelayMs * 2, reconnectMaxMs);
+      }, wait);
+    }
+
+    function onMessageArrived(message) {
+      const payload = message.payloadString;
+      $payload.innerText = payload;
+
+      const time = new Date().toLocaleTimeString();
+      logMessage(`[${time}] Topic=${message.destinationName} Payload=${payload}`);
+    }
+
+    // 啟動連線
+    buildClient();
+    connectMQTT();
+  </script>
+</body>
+</html>
